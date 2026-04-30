@@ -301,14 +301,21 @@ impl ZellijPlugin for State {
             }
             Event::TabUpdate(tab_info) => {
                 self.tabs = tab_info;
-                self.check_and_clear_focus();
+                // Local fork: do NOT auto-clear notifications on focus.
+                // Original behavior raced with the rename-driven TabUpdate
+                // event, immediately clearing notifications set from a pipe
+                // when the user was already focused on the destination pane.
+                // Notifications are now cleared only by an explicit pipe
+                // (e.g. our 'completed' state from the Copilot Stop hook)
+                // or by clean_stale_notifications when the pane disappears.
+                // self.check_and_clear_focus();
                 self.clean_stale_notifications();
                 self.update_tab_names();
                 false
             }
             Event::PaneUpdate(pane_manifest) => {
                 self.panes = pane_manifest;
-                self.check_and_clear_focus();
+                // self.check_and_clear_focus();  // see comment above
                 self.clean_stale_notifications();
                 self.update_tab_names();
                 false
@@ -370,6 +377,17 @@ impl ZellijPlugin for State {
         // Unblock the CLI pipe immediately so the caller never hangs,
         // regardless of what happens during state mutation or tab renaming.
         unblock_cli_pipe_input(&pipe_message.name);
+
+        // Local fork: 'completed' clears the notification rather than swapping
+        // to a 'completed' icon. Pairs with the disabled focus-auto-clear so
+        // the icon lifecycle is driven entirely by explicit pipe events
+        // (Copilot UserPromptSubmit -> waiting; Copilot Stop -> completed/clear).
+        if matches!(notification_type, NotificationType::Completed) {
+            self.notification_state.remove(&pane_id);
+            self.notified_tab_names.remove(&pane_id);
+            self.update_tab_names();
+            return false;
+        }
 
         let mut notifications = HashSet::new();
         notifications.insert(notification_type);
